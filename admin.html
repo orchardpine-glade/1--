@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>二维码管理后台</title>
+  <style>
+    :root { color-scheme: light; --ink:#292a23; --muted:#716f64; --accent:#bd563d; --green:#496052; --line:#e7e1d6; }
+    * { box-sizing:border-box; }
+    body { min-width:320px; margin:0; min-height:100vh; color:var(--ink); background:#f7f3eb; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; }
+    .shell { width:min(920px,calc(100% - 30px)); margin:28px auto; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }
+    h1 { margin:0; font-size:28px; }
+    .back { color:var(--green); font-weight:800; text-decoration:none; }
+    .card { display:grid; grid-template-columns:minmax(240px,360px) minmax(0,1fr); gap:26px; padding:26px; border:1px solid var(--line); border-radius:24px; background:#fffefa; box-shadow:0 18px 50px rgba(67,57,39,.08); }
+    .preview { display:grid; min-height:330px; place-items:center; overflow:hidden; border:1px dashed #cbc5b7; border-radius:18px; background:#faf8f2; }
+    .preview img { display:block; max-width:100%; max-height:320px; object-fit:contain; }
+    .controls { display:flex; flex-direction:column; gap:14px; }
+    label { font-size:13px; font-weight:800; }
+    input { width:100%; min-height:46px; padding:11px 12px; border:1px solid #d8d1c2; border-radius:12px; background:white; font:inherit; }
+    input[type="file"] { padding:8px; }
+    button { min-height:48px; border:0; border-radius:12px; color:white; background:var(--accent); font-size:15px; font-weight:850; cursor:pointer; }
+    button:disabled { opacity:.55; cursor:not-allowed; }
+    .secondary { color:var(--green); background:#edf1e9; }
+    .status { min-height:22px; margin:0; color:var(--muted); font-size:13px; line-height:1.6; }
+    .status.error { color:#a93625; }
+    .login { max-width:420px; margin:10vh auto 0; }
+    .login form { display:grid; gap:12px; padding:26px; border:1px solid var(--line); border-radius:20px; background:#fffefa; }
+    [hidden] { display:none !important; }
+    @media (max-width:700px) { .card { grid-template-columns:1fr; } .preview { min-height:260px; } }
+  </style>
+</head>
+<body>
+  <main id="login" class="login">
+    <form id="loginForm">
+      <h1>二维码管理后台</h1>
+      <label for="token">GitHub Personal Access Token</label>
+      <input id="token" type="password" autocomplete="off" required>
+      <button type="submit">验证并进入后台</button>
+      <p id="loginStatus" class="status"></p>
+    </form>
+  </main>
+
+  <main id="admin" class="shell" hidden>
+    <div class="topbar">
+      <h1>二维码管理后台</h1>
+      <a class="back" href="index.html">返回首页</a>
+    </div>
+    <section class="card">
+      <div class="preview">
+        <img id="preview" src="consultation-code-v2.webp" alt="当前二维码预览">
+      </div>
+      <div class="controls">
+        <label for="file">选择新的二维码图片</label>
+        <input id="file" type="file" accept="image/png,image/jpeg,image/webp">
+        <button id="save" type="button" disabled>保存并更新首页</button>
+        <button id="logout" class="secondary" type="button">退出登录</button>
+        <p id="status" class="status"></p>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const repoOwner = "orchardpine-glade";
+    const repoName = "1--";
+    const branch = "main";
+    const qrPath = "consultation-code-v2.webp";
+    const tokenInput = document.querySelector("#token");
+    const loginForm = document.querySelector("#loginForm");
+    const loginStatus = document.querySelector("#loginStatus");
+    const login = document.querySelector("#login");
+    const admin = document.querySelector("#admin");
+    const fileInput = document.querySelector("#file");
+    const preview = document.querySelector("#preview");
+    const saveButton = document.querySelector("#save");
+    const status = document.querySelector("#status");
+    let selectedBlob = null;
+    let previewUrl = null;
+    let selectionId = 0;
+    let token = sessionStorage.getItem("github-admin-token") || "";
+
+    async function showAdmin() {
+      login.hidden = true;
+      admin.hidden = false;
+      preview.src = qrPath;
+    }
+
+    async function init() {
+      if (token) await verifyToken();
+    }
+
+    loginForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      token = tokenInput.value.trim();
+      loginStatus.textContent = "正在验证...";
+      await verifyToken();
+    });
+
+    async function verifyToken() {
+      try {
+        if (!/^[\x21-\x7E]+$/.test(token)) {
+          sessionStorage.removeItem("github-admin-token");
+          token = "";
+          throw new Error("Token 格式无效：请直接粘贴 GitHub 生成的完整 PAT，不要包含引号、说明文字、空格或中文字符。");
+        }
+
+        const repoResponse = await fetch(
+          `https://api.github.com/repos/${repoOwner}/${repoName}`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/vnd.github+json"
+            },
+            cache: "no-store"
+          }
+        );
+        if (!repoResponse.ok) {
+          throw new Error(`Token 无效，或未授权访问仓库 ${repoOwner}/${repoName}`);
+        }
+        const repo = await repoResponse.json();
+        if (!repo.permissions?.push) {
+          throw new Error(`当前账户没有写入仓库 ${repoOwner}/${repoName} 的权限：请确认 PAT 所属 GitHub 账户是仓库所有者或协作者，并已授予 Contents write 权限`);
+        }
+
+        sessionStorage.setItem("github-admin-token", token);
+        loginStatus.textContent = "";
+        showAdmin();
+      } catch (error) {
+        loginStatus.textContent = error.message;
+        loginStatus.className = "status error";
+      }
+    }
+
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+      const currentSelection = ++selectionId;
+      selectedBlob = null;
+      saveButton.disabled = true;
+      if (file.size > 8 * 1024 * 1024) {
+        status.textContent = "图片不能超过 8 MB。";
+        status.className = "status error";
+        return;
+      }
+
+      const objectUrl = URL.createObjectURL(file);
+      status.textContent = "正在准备图片...";
+      status.className = "status";
+      try {
+        if (file.type === "image/webp") {
+          selectedBlob = file;
+        } else {
+          const image = new Image();
+          image.src = objectUrl;
+          await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = image.naturalWidth;
+          canvas.height = image.naturalHeight;
+          const context = canvas.getContext("2d");
+          if (!context) throw new Error("无法处理图片。");
+          context.drawImage(image, 0, 0);
+          selectedBlob = await new Promise((resolve, reject) => {
+            canvas.toBlob((blob) => {
+              if (blob) resolve(blob);
+              else reject(new Error("无法转换图片格式。"));
+            }, "image/webp", 0.92);
+          });
+        }
+        if (currentSelection !== selectionId) return;
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = URL.createObjectURL(selectedBlob);
+        preview.src = previewUrl;
+        saveButton.disabled = false;
+        status.textContent = "";
+      } catch (error) {
+        if (currentSelection !== selectionId) return;
+        selectedBlob = null;
+        status.textContent = error.message || "无法读取图片。";
+        status.className = "status error";
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    });
+
+    function bytesToBase64(bytes) {
+      let binary = "";
+      const chunkSize = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+      }
+      return btoa(binary);
+    }
+
+    saveButton.addEventListener("click", async () => {
+      saveButton.disabled = true;
+      status.textContent = "正在保存...";
+      status.className = "status";
+
+      try {
+        if (!selectedBlob) throw new Error("请先选择图片");
+        const fileUrl = `https://api.github.com/repos/${repoOwner}/${repoName}/contents/${qrPath}`;
+        const bytes = new Uint8Array(await selectedBlob.arrayBuffer());
+        const content = bytesToBase64(bytes);
+        let result;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const existingResponse = await fetch(`${fileUrl}?ref=${branch}`, {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/vnd.github+json"
+            },
+            cache: "no-store"
+          });
+          if (!existingResponse.ok) {
+            throw new Error("无法读取仓库中的二维码文件。请确认 Token 有 Contents 读取权限。");
+          }
+          const existing = await existingResponse.json();
+          const response = await fetch(fileUrl, {
+            method: "PUT",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/vnd.github+json",
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              message: "Update consultation QR code",
+              content,
+              sha: existing.sha,
+              branch
+            })
+          });
+          result = await response.json();
+          if (response.ok) break;
+          if (response.status === 409 && attempt < 2) continue;
+          if (response.status === 403 || response.status === 404) {
+            throw new Error(`Token 没有写入权限：请确认已为 ${repoOwner}/${repoName} 授予 Contents write 权限`);
+          }
+          if (response.status === 409) {
+            throw new Error("二维码文件仍在被其他操作更新，请稍后重试。");
+          }
+          throw new Error(result.message || "保存失败");
+        }
+
+        preview.src = `${qrPath}?v=${result.content.sha}`;
+        status.textContent = "已提交到 GitHub，GitHub Pages 部署完成后所有访客会看到新二维码。";
+      } catch (error) {
+        status.textContent = `保存失败：${error.message}`;
+        status.className = "status error";
+        saveButton.disabled = false;
+      }
+    });
+
+    document.querySelector("#logout").addEventListener("click", () => {
+      sessionStorage.removeItem("github-admin-token");
+      token = "";
+      tokenInput.value = "";
+      admin.hidden = true;
+      login.hidden = false;
+    });
+
+    init();
+  </script>
+</body>
+</html>
